@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Lagerverwaltung</title>
+    
+    <!-- APP ICONS -->
+    <link rel="icon" type="image/png" href="https://i.hizliresim.com/b228j9o.png">
+    <link rel="apple-touch-icon" href="https://i.hizliresim.com/b228j9o.png">
+    <meta name="theme-color" content="#2563eb">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+    <!-- LIBRARIES -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; }
+        input[type="number"] { font-size: 16px; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // ---------------------------------------------------------------
+        // 🚨 KONFIGURATION: HIER EINFÜGEN 🚨
+        // ---------------------------------------------------------------
+        const firebaseConfig = {
+           apiKey: "AIzaSyCZXcmgilRnGr45TY69f03owv3zMXyccao",
+           authDomain: "kaltemittel-3cd4f.firebaseapp.com",
+           projectId: "kaltemittel-3cd4f",
+           storageBucket: "kaltemittel-3cd4f.firebasestorage.app",
+           messagingSenderId: "246693193360",
+           appId: "1:246693193360:web:7bd0a36a207214a2eb1a15",
+           measurementId: "G-QDKPXZJDNF"
+        };
+
+        let db;
+        const isConfigured = !firebaseConfig.apiKey.includes("BURAYA_YAPISTIR");
+
+        if (isConfigured) {
+            try {
+                firebase.initializeApp(firebaseConfig);
+                db = firebase.firestore();
+            } catch (error) { console.error(error); }
+        }
+
+        // ---------------------------------------------------------------
+        // DATEN
+        // ---------------------------------------------------------------
+        const USERS = ["Ridvan", "Murat", "Tugi"];
+        
+        // Başlangıç şablonu (Sadece ilk kurulumda kullanılır)
+        const INITIAL_DATA_TEMPLATE = [
+            { id: 1, category: "Kälte Mittel Stahl", name: "R-1234yf KÄLTEMITTEL Fla-S reg 5/99", sku: "I9235S06R0A001", current: 0, target: 0 },
+            { id: 2, category: "Kälte Mittel Stahl", name: "R1234ze Kältemittel Fla-S reg 12/99", sku: "I9236S12R0A001", current: 0, target: 0 },
+            // ... Diğer veriler veritabanından çekilecek
+        ];
+
+        const { useState, useEffect, useMemo } = React;
+
+        const App = () => {
+            const [user, setUser] = useState(null);
+            const [inventory, setInventory] = useState([]);
+            const [returns, setReturns] = useState({ stahl: 0, light: 0, kaelteSmall: 0, kaelteLarge: 0 });
+            const [loading, setLoading] = useState(true);
+            const [error, setError] = useState(null);
+            
+            const [searchTerm, setSearchTerm] = useState("");
+            const [categoryFilter, setCategoryFilter] = useState("All");
+            const [view, setView] = useState("inventory"); 
+            const [showAddModal, setShowAddModal] = useState(false);
+            const [newItem, setNewItem] = useState({ category: "Kälte Mittel Stahl", name: "", sku: "", current: 0, target: 0 });
+            
+            // Silme işlemi için state
+            const [itemToDelete, setItemToDelete] = useState(null);
+
+            useEffect(() => {
+                if (!isConfigured) { setLoading(false); return; }
+                if (!db) { setError("Firebase konnte nicht gestartet werden."); setLoading(false); return; }
+
+                const unsubInv = db.collection("inventory").onSnapshot((snapshot) => {
+                    // Eğer veritabanı boşsa ama şablon varsa, şablonu yükle (Sadece ilk sefer)
+                    if (snapshot.empty && inventory.length === 0 && INITIAL_DATA_TEMPLATE.length > 0) {
+                        // Burası sadece manuel tetikleme ile çalışmalı, otomatik doldurmayı kapattım
+                        // Veriler artık kullanıcı tarafından eklenecek/silinecek
+                        setLoading(false);
+                    } else {
+                        const items = snapshot.docs.map(doc => ({ id: parseInt(doc.id), ...doc.data() }));
+                        setInventory(items.sort((a, b) => a.id - b.id));
+                    }
+                    setLoading(false);
+                }, (err) => {
+                    console.error(err);
+                    setError("Daten konnten nicht abgerufen werden.");
+                    setLoading(false);
+                });
+
+                const unsubRet = db.collection("settings").doc("returns").onSnapshot((doc) => {
+                    if (doc.exists) setReturns(doc.data());
+                    else db.collection("settings").doc("returns").set({ stahl: 0, light: 0, kaelteSmall: 0, kaelteLarge: 0 });
+                });
+
+                return () => { unsubInv(); unsubRet(); };
+            }, []);
+
+            // UPDATE FUNCTIONS
+            const updateStock = (id, field, value) => {
+                if (!db) return;
+                const numVal = value === "" ? 0 : parseInt(value, 10);
+                const item = inventory.find(i => i.id === id);
+                
+                let updates = {
+                    [field]: isNaN(numVal) ? 0 : numVal,
+                    lastModifiedBy: user,
+                    lastModifiedAt: new Date().toLocaleString('de-CH', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})
+                };
+
+                if (field === 'order') {
+                    const newTarget = item.current + (isNaN(numVal) ? 0 : numVal);
+                    updates = { 
+                        target: newTarget,
+                        lastModifiedBy: user,
+                        lastModifiedAt: new Date().toLocaleString('de-CH', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})
+                    };
+                }
+
+                db.collection("inventory").doc(id.toString()).update(updates);
+            };
+
+            const updateReturn = (field, value) => {
+                if (!db) return;
+                const numVal = value === "" ? 0 : parseInt(value, 10);
+                db.collection("settings").doc("returns").update({ [field]: isNaN(numVal) ? 0 : numVal });
+            };
+
+            const addItem = () => {
+                if (!newItem.name || !db) return;
+                const newId = inventory.length > 0 ? Math.max(...inventory.map(i => i.id)) + 1 : 1;
+                const itemToAdd = {
+                    ...newItem, id: newId,
+                    current: parseInt(newItem.current) || 0, target: parseInt(newItem.target) || 0,
+                    lastModifiedBy: user, lastModifiedAt: new Date().toLocaleString('de-CH', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})
+                };
+                db.collection("inventory").doc(newId.toString()).set(itemToAdd);
+                setNewItem({ category: "Kälte Mittel Stahl", name: "", sku: "", current: 0, target: 0 });
+                setShowAddModal(false);
+            };
+
+            // SİLME FONKSİYONU
+            const deleteItem = async () => {
+                if (!itemToDelete || !db) return;
+                try {
+                    await db.collection("inventory").doc(itemToDelete.id.toString()).delete();
+                    setItemToDelete(null); // Modalı kapat
+                } catch (error) {
+                    console.error("Silme hatası: ", error);
+                    alert("Fehler beim Löschen des Produkts.");
+                }
+            };
+
+            const calculateOrderQty = (current, target) => (target - current > 0 ? target - current : 0);
+
+            const depositData = useMemo(() => {
+                const calc = (cat) => inventory.filter(i => i.category === cat).reduce((acc, item) => acc + calculateOrderQty(item.current, item.target), 0);
+                const kaelteSmall = inventory.filter(i => i.name.includes('Fla-S')).reduce((acc, item) => acc + calculateOrderQty(item.current, item.target), 0);
+                const kaelteLarge = inventory.filter(i => i.name.includes('Fla-M')).reduce((acc, item) => acc + calculateOrderQty(item.current, item.target), 0);
+                return {
+                    propanStahl: { count: calc('Propan Stahl'), price: 60 },
+                    propanLight: { count: calc('Propan Light'), price: 65 },
+                    kaelteSmall: { count: kaelteSmall, price: 55 },
+                    kaelteLarge: { count: kaelteLarge, price: 105 },
+                };
+            }, [inventory]);
+
+            const filteredData = inventory.filter(item => {
+                const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) || item.sku.toLowerCase().includes(searchTerm.toLowerCase());
+                const matchesCategory = categoryFilter === "All" || item.category === categoryFilter;
+                return matchesSearch && matchesCategory;
+            });
+
+            const orderList = inventory.map(item => ({ ...item, orderQty: calculateOrderQty(item.current, item.target) })).filter(item => item.orderQty > 0);
+
+            const downloadCSV = () => {
+                const headerProd = ["Kategorie,Produktname,Artikelnummer,Bestand,Soll,Bestellung"];
+                const rowsProd = inventory.map(item => {
+                    const orderQty = calculateOrderQty(item.current, item.target);
+                    return `${item.category},${item.name},${item.sku},${item.current},${item.target},${orderQty}`;
+                });
+                const emptyRow = ",,,,,";
+                const headerDepot = "Kategorie,Beschreibung,Preis (CHF),Menge/Anzahl,,";
+                const depotRows = [
+                    `Multigas Propan,Depotgebühr Stahl,60,${depositData.propanStahl.count},,`,
+                    `Multigas Propan,Gutschrift Stahl (leer),60,${returns.stahl},,`,
+                    `Multigas Propan,Depotgebühr Composit/Light,65,${depositData.propanLight.count},,`,
+                    `Multigas Propan,Gutschrift Composit/Light (leer),65,${returns.light},,`,
+                    `Multigas Kältemittel,Flasche klein,55,${depositData.kaelteSmall.count},,`,
+                    `Multigas Kältemittel,Flasche klein Gutschrift(leer),55,${returns.kaelteSmall},,`,
+                    `Multigas Kältemittel,Flasche gross,105,${depositData.kaelteLarge.count},,`,
+                    `Multigas Kältemittel,Flasche Gross Gutschrift(leer),105,${returns.kaelteLarge},,`
+                ];
+                const csvContent = "data:text/csv;charset=utf-8," + [...headerProd, ...rowsProd, emptyRow, headerDepot, ...depotRows].join("\n");
+                const link = document.createElement("a");
+                link.setAttribute("href", encodeURI(csvContent));
+                link.setAttribute("download", "bestellliste.csv");
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            };
+
+            const getCatColor = (cat) => {
+                if (cat.includes('Mittel Stahl')) return 'bg-cyan-100 text-cyan-800 border-cyan-200';
+                if (cat.includes('Mittel Light')) return 'bg-blue-100 text-blue-800 border-blue-200';
+                if (cat.includes('Propan Stahl')) return 'bg-orange-100 text-orange-800 border-orange-200';
+                return 'bg-amber-100 text-amber-800 border-amber-200';
+            };
+
+            // --- SCREENS ---
+
+            if (!isConfigured) {
+                return (
+                    <div className="min-h-screen flex items-center justify-center p-4">
+                        <div className="bg-white p-8 rounded-xl shadow-xl text-center border-l-4 border-orange-500 max-w-md w-full">
+                            <div className="text-5xl mb-4 text-orange-500"><i className="fas fa-exclamation-circle"></i></div>
+                            <h2 className="text-xl font-bold mb-2">Installation erforderlich</h2>
+                            <p className="text-slate-600 mb-4 text-sm">Bitte geben Sie Ihre API-Schlüssel im Abschnitt <code>firebaseConfig</code> der Datei ein.</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (!user) {
+                return (
+                    <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-center p-6">
+                        <div className="mb-8">
+                            <img src="https://i.hizliresim.com/b228j9o.png" alt="Logo" className="w-24 h-24 rounded-xl shadow-lg mx-auto" />
+                        </div>
+                        <div className="bg-white p-8 rounded-3xl shadow-xl w-full max-w-sm text-center">
+                            <h1 className="text-2xl font-bold text-slate-900 mb-2">Willkommen</h1>
+                            <p className="text-slate-500 mb-8">Bitte wählen Sie Ihren Benutzer</p>
+                            <div className="space-y-3">
+                                {USERS.map(name => (
+                                    <button key={name} onClick={() => setUser(name)} className="w-full py-4 px-6 bg-slate-50 hover:bg-blue-50 text-slate-700 font-bold rounded-2xl transition-all flex items-center justify-between group border border-slate-100">
+                                        <span>{name}</span>
+                                        <i className="fas fa-arrow-right text-slate-300 group-hover:text-blue-500"></i>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen pb-24 md:pb-8">
+                    <header className="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-sm px-4 py-3 flex justify-between items-center safe-area-top">
+                        <div className="flex items-center gap-3">
+                            <img src="https://i.hizliresim.com/b228j9o.png" className="w-8 h-8 rounded shadow-sm" />
+                            <div>
+                                <h1 className="text-lg font-bold leading-none text-slate-900">LagerVerwaltung</h1>
+                                <span className="text-[10px] text-green-600 font-bold flex items-center gap-1 mt-0.5"><i className="fas fa-circle text-[6px]"></i> {user}</span>
+                            </div>
+                        </div>
+                        <button onClick={() => setUser(null)} className="text-slate-400 hover:text-red-500 p-2"><i className="fas fa-sign-out-alt text-lg"></i></button>
+                    </header>
+
+                    <main className="max-w-7xl mx-auto px-4 py-4 md:py-8">
+                        {loading ? (
+                            <div className="text-center py-20 text-slate-400">
+                                <i className="fas fa-spinner fa-spin text-3xl mb-2 text-blue-500"></i><br/>Wird geladen...
+                            </div>
+                        ) : error ? (
+                            <div className="bg-red-100 text-red-700 p-4 rounded-lg text-center">{error}</div>
+                        ) : (
+                            <>
+                                <div className="flex gap-2 overflow-x-auto pb-2 mb-4 no-scrollbar">
+                                    <button onClick={() => setView("inventory")} className={`flex-1 min-w-[120px] px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap transition-all ${view==='inventory' ? 'bg-blue-600 text-white shadow-lg shadow-blue-200' : 'bg-white text-slate-600 border'}`}>
+                                        <i className="fas fa-list mr-2"></i>Lagerliste
+                                    </button>
+                                    <button onClick={() => setView("orders")} className={`flex-1 min-w-[120px] px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap transition-all flex items-center justify-center ${view==='orders' ? 'bg-blue-600 text-white shadow-lg shadow-blue-200' : 'bg-white text-slate-600 border'}`}>
+                                        <i className="fas fa-shopping-cart mr-2"></i>Bestellungen
+                                        {orderList.length > 0 && <span className="ml-2 bg-white text-blue-600 text-[10px] px-1.5 py-0.5 rounded-full shadow-sm">{orderList.length}</span>}
+                                    </button>
+                                </div>
+
+                                {view === 'inventory' && (
+                                    <>
+                                        <div className="flex flex-col md:flex-row gap-3 mb-4">
+                                            <div className="relative flex-1">
+                                                <i className="fas fa-search absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                                <input type="text" placeholder="Produkt suchen..." className="w-full pl-11 p-3.5 bg-white rounded-2xl border-none shadow-sm focus:ring-2 focus:ring-blue-500 outline-none text-sm font-medium" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
+                                            </div>
+                                            <div className="flex gap-2">
+                                                <select className="p-3.5 bg-white rounded-2xl border-none shadow-sm text-slate-700 flex-1 text-sm font-medium outline-none" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}>
+                                                    <option value="All">Alle Kategorien</option>
+                                                    <option value="Kälte Mittel Stahl">Kälte Mittel Stahl</option>
+                                                    <option value="Kältemittel Light">Kältemittel Light</option>
+                                                    <option value="Propan Stahl">Propan Stahl</option>
+                                                    <option value="Propan Light">Propan Light</option>
+                                                </select>
+                                                <button onClick={() => setShowAddModal(true)} className="bg-green-500 text-white p-3.5 rounded-2xl shadow-sm hover:bg-green-600 transition active:scale-95"><i className="fas fa-plus"></i></button>
+                                            </div>
+                                        </div>
+
+                                        {/* MOBILE CARDS */}
+                                        <div className="grid grid-cols-1 gap-3 md:hidden">
+                                            {filteredData.map(item => {
+                                                const orderQty = calculateOrderQty(item.current, item.target);
+                                                return (
+                                                    <div key={item.id} className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 relative">
+                                                        {/* DELETE BUTTON (MOBILE) */}
+                                                        <button onClick={() => setItemToDelete(item)} className="absolute top-4 right-4 text-slate-300 hover:text-red-500 p-1 transition-colors">
+                                                            <i className="fas fa-trash-alt"></i>
+                                                        </button>
+
+                                                        <div className="flex justify-between items-start mb-3 pr-8">
+                                                            <span className={`text-[10px] font-bold px-2 py-1 rounded border uppercase ${getCatColor(item.category)}`}>
+                                                                {item.category.replace('Kälte Mittel', 'KM').replace('Kältemittel', 'KM')}
+                                                            </span>
+                                                            <span className="text-[10px] text-slate-400 font-mono">{item.sku.slice(0,8)}...</span>
+                                                        </div>
+                                                        <h3 className="font-bold text-slate-800 text-base mb-4 leading-tight pr-4">{item.name}</h3>
+                                                        
+                                                        <div className="flex items-end gap-2">
+                                                            <div className="flex-1">
+                                                                <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1 text-center">Bestand</label>
+                                                                <input type="number" inputMode="numeric" className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-center text-lg font-bold focus:ring-2 focus:ring-blue-500 outline-none"
+                                                                    value={item.current} onChange={(e) => updateStock(item.id, 'current', e.target.value)} />
+                                                            </div>
+                                                            <div className="flex-1">
+                                                                <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1 text-center">Soll</label>
+                                                                <input type="number" inputMode="numeric" className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-center text-lg font-bold focus:ring-2 focus:ring-blue-500 outline-none"
+                                                                    value={item.target} onChange={(e) => updateStock(item.id, 'target', e.target.value)} />
+                                                            </div>
+                                                            <div className="flex-1 bg-blue-50 rounded-xl p-1 border border-blue-100 text-center">
+                                                                <label className="text-[10px] font-bold text-blue-500 uppercase block mb-1">Bestellung</label>
+                                                                <input type="number" inputMode="numeric" className={`w-full bg-transparent text-center text-xl font-extrabold outline-none ${orderQty>0 ? 'text-blue-600' : 'text-slate-300'}`}
+                                                                    value={orderQty} onChange={(e) => updateStock(item.id, 'order', e.target.value)} />
+                                                            </div>
+                                                        </div>
+                                                        {item.lastModifiedBy && (
+                                                            <div className="mt-3 text-[11px] text-slate-500 text-right border-t pt-2 flex items-center justify-end gap-1">
+                                                                <span className="text-slate-400">Zuletzt:</span> 
+                                                                <span className="font-black text-blue-700 text-xs uppercase tracking-wide">{item.lastModifiedBy}</span>
+                                                                <span className="text-slate-400">({item.lastModifiedAt})</span>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )
+                                            })}
+                                        </div>
+
+                                        {/* DESKTOP TABLE */}
+                                        <div className="hidden md:block bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                                            <table className="w-full text-left text-sm">
+                                                <thead className="bg-slate-50 text-slate-500 font-medium border-b">
+                                                    <tr>
+                                                        <th className="p-4">Produkt</th>
+                                                        <th className="p-4 text-center w-32">Bestand</th>
+                                                        <th className="p-4 text-center w-32">Soll</th>
+                                                        <th className="p-4 text-center w-32 bg-blue-50 text-blue-600">Bestellung</th>
+                                                        <th className="p-4 text-center w-10"></th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y">
+                                                    {filteredData.map(item => {
+                                                        const orderQty = calculateOrderQty(item.current, item.target);
+                                                        return (
+                                                            <tr key={item.id} className="hover:bg-slate-50">
+                                                                <td className="p-4">
+                                                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded border uppercase mb-1 inline-block ${getCatColor(item.category)}`}>{item.category}</span>
+                                                                    <div className="font-medium text-slate-900">{item.name}</div>
+                                                                    <div className="text-xs text-slate-400 font-mono mt-0.5">{item.sku}</div>
+                                                                    {item.lastModifiedBy && (
+                                                                        <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
+                                                                            <i className="fas fa-user-edit text-blue-400"></i>
+                                                                            <span className="font-black text-slate-800">{item.lastModifiedBy}</span>
+                                                                            <span className="text-slate-400">({item.lastModifiedAt})</span>
+                                                                        </div>
+                                                                    )}
+                                                                </td>
+                                                                <td className="p-4"><input type="number" className="w-full bg-slate-50 border rounded-lg p-2 text-center font-bold focus:ring-2 focus:ring-blue-500 outline-none" value={item.current} onChange={(e) => updateStock(item.id, 'current', e.target.value)} /></td>
+                                                                <td className="p-4"><input type="number" className="w-full bg-slate-50 border rounded-lg p-2 text-center font-bold focus:ring-2 focus:ring-blue-500 outline-none" value={item.target} onChange={(e) => updateStock(item.id, 'target', e.target.value)} /></td>
+                                                                <td className="p-4 bg-blue-50/30"><input type="number" className={`w-full bg-transparent border-b-2 border-blue-200 p-2 text-center font-bold outline-none ${orderQty>0 ? 'text-blue-700' : 'text-slate-300'}`} value={orderQty} onChange={(e) => updateStock(item.id, 'order', e.target.value)} /></td>
+                                                                <td className="p-4 text-center">
+                                                                    <button onClick={() => setItemToDelete(item)} className="text-slate-300 hover:text-red-500 transition-colors p-2"><i className="fas fa-trash-alt"></i></button>
+                                                                </td>
+                                                            </tr>
+                                                        )
+                                                    })}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </>
+                                )}
+
+                                {view === 'orders' && (
+                                    <div className="space-y-4">
+                                        <div className="flex justify-between items-center mb-2">
+                                            <h2 className="font-bold text-slate-800 text-lg">Bestellübersicht</h2>
+                                            <button onClick={downloadCSV} className="px-4 py-2 rounded-full bg-slate-800 text-white text-sm font-bold shadow-lg hover:bg-slate-900"><i className="fas fa-download mr-2"></i>CSV herunterladen</button>
+                                        </div>
+
+                                        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+                                            {orderList.length > 0 ? (
+                                                <div className="space-y-3">
+                                                    {orderList.map(item => (
+                                                        <div key={item.id} className="flex justify-between items-center p-3 bg-slate-50 rounded-xl border border-slate-100">
+                                                            <div className="overflow-hidden pr-2 w-full">
+                                                                <div className="font-bold text-slate-800 text-sm truncate">{item.name}</div>
+                                                                <div className="flex justify-between items-center mt-1">
+                                                                    <div className="text-xs text-slate-500">{item.category}</div>
+                                                                    {item.lastModifiedBy && (
+                                                                        <div className="text-[10px] text-slate-400 flex items-center gap-1 bg-slate-50 px-2 py-0.5 rounded border border-slate-100">
+                                                                            <i className="fas fa-user-circle text-blue-400"></i> 
+                                                                            <span className="font-black text-slate-700">{item.lastModifiedBy}</span>
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                            <div className="bg-white border border-slate-200 shadow-sm px-3 py-1.5 rounded-lg font-bold text-blue-600 whitespace-nowrap ml-2">{item.orderQty} Stk.</div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            ) : <div className="text-center py-8 text-slate-400">Keine Bestellungen.</div>}
+                                        </div>
+
+                                        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+                                            <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2"><i className="fas fa-coins text-orange-500"></i> Depot & Rückgabe</h3>
+                                            <div className="space-y-4">
+                                                {[
+                                                    { t:"Propan Stahl", c:depositData.propanStahl.count, p:60, k:'stahl', color:'orange' },
+                                                    { t:"Propan Light", c:depositData.propanLight.count, p:65, k:'light', color:'amber' },
+                                                    { t:"Kältemittel Klein", c:depositData.kaelteSmall.count, p:55, k:'kaelteSmall', color:'cyan' },
+                                                    { t:"Kältemittel Groß", c:depositData.kaelteLarge.count, p:105, k:'kaelteLarge', color:'blue' },
+                                                ].map((d,i) => (
+                                                    <div key={i} className={`p-4 rounded-xl border bg-${d.color}-50 border-${d.color}-100`}>
+                                                        <div className="flex justify-between mb-2">
+                                                            <span className={`font-bold text-${d.color}-900`}>{d.t}</span>
+                                                            <span className="text-xs bg-white px-2 py-1 rounded border shadow-sm">{d.p} CHF</span>
+                                                        </div>
+                                                        <div className="flex justify-between text-sm mb-3 pb-3 border-b border-slate-200/50">
+                                                            <span className="text-slate-600">Bestelldepot:</span>
+                                                            <span className="font-mono font-bold">{(d.c * d.p).toFixed(2)}</span>
+                                                        </div>
+                                                        <div className="flex justify-between items-center">
+                                                            <span className="text-sm font-medium text-slate-700">Rückgabe (Leer):</span>
+                                                            <div className="flex items-center gap-2">
+                                                                <input type="number" inputMode="numeric" className="w-16 p-1.5 text-center rounded-lg border border-slate-300 shadow-sm font-bold outline-none focus:ring-2 focus:ring-blue-500"
+                                                                    value={returns[d.k]} onChange={e => updateReturn(d.k, e.target.value)} />
+                                                                <span className="text-xs text-green-600 font-mono w-16 text-right font-bold">-{(returns[d.k] * d.p).toFixed(2)}</span>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                                <div className="pt-4 border-t flex justify-between items-center bg-slate-50 -mx-4 -mb-4 p-4 rounded-b-2xl">
+                                                    <span className="font-bold text-slate-900">GESAMT</span>
+                                                    <span className="text-2xl font-extrabold text-slate-900">
+                                                        {((depositData.propanStahl.count * 60) + (depositData.propanLight.count * 65) + (depositData.kaelteSmall.count * 55) + (depositData.kaelteLarge.count * 105) - 
+                                                          (returns.stahl * 60) - (returns.light * 65) - (returns.kaelteSmall * 55) - (returns.kaelteLarge * 105)).toFixed(2)} CHF
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                            </>
+                        )}
+                    </main>
+
+                    {/* NEW PRODUCT MODAL */}
+                    {showAddModal && (
+                        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                            <div className="bg-white w-full max-w-sm rounded-3xl shadow-2xl p-6 animate-bounce-in">
+                                <div className="flex justify-between items-center mb-6">
+                                    <h3 className="font-bold text-xl text-slate-800">Neues Produkt</h3>
+                                    <button onClick={() => setShowAddModal(false)} className="w-8 h-8 bg-slate-100 rounded-full flex items-center justify-center hover:bg-slate-200"><i className="fas fa-times"></i></button>
+                                </div>
+                                <div className="space-y-4">
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-400 uppercase block mb-1">Kategorie</label>
+                                        <select className="w-full bg-slate-50 p-3.5 rounded-xl border-none outline-none text-sm font-medium" value={newItem.category} onChange={e => setNewItem({...newItem, category: e.target.value})}>
+                                            <option value="Kälte Mittel Stahl">Kälte Mittel Stahl</option>
+                                            <option value="Kältemittel Light">Kältemittel Light</option>
+                                            <option value="Propan Stahl">Propan Stahl</option>
+                                            <option value="Propan Light">Propan Light</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-400 uppercase block mb-1">Produktname</label>
+                                        <input type="text" className="w-full bg-slate-50 p-3.5 rounded-xl border-none outline-none text-sm font-medium" value={newItem.name} onChange={e => setNewItem({...newItem, name: e.target.value})} />
+                                    </div>
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-400 uppercase block mb-1">Artikelnummer</label>
+                                        <input type="text" className="w-full bg-slate-50 p-3.5 rounded-xl border-none outline-none text-sm font-medium" value={newItem.sku} onChange={e => setNewItem({...newItem, sku: e.target.value})} />
+                                    </div>
+                                    <div className="flex gap-4">
+                                        <div className="flex-1">
+                                            <label className="text-xs font-bold text-slate-400 uppercase block mb-1">Bestand</label>
+                                            <input type="number" className="w-full bg-slate-50 p-3.5 rounded-xl border-none outline-none text-sm font-medium" value={newItem.current} onChange={e => setNewItem({...newItem, current: e.target.value})} />
+                                        </div>
+                                        <div className="flex-1">
+                                            <label className="text-xs font-bold text-slate-400 uppercase block mb-1">Soll</label>
+                                            <input type="number" className="w-full bg-slate-50 p-3.5 rounded-xl border-none outline-none text-sm font-medium" value={newItem.target} onChange={e => setNewItem({...newItem, target: e.target.value})} />
+                                        </div>
+                                    </div>
+                                    <button onClick={addItem} className="w-full bg-blue-600 text-white p-4 rounded-xl font-bold shadow-lg shadow-blue-200 mt-4 hover:bg-blue-700 active:scale-95 transition">Speichern</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* DELETE CONFIRMATION MODAL */}
+                    {itemToDelete && (
+                        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                            <div className="bg-white w-full max-w-sm rounded-3xl shadow-2xl p-6 text-center">
+                                <div className="w-12 h-12 bg-red-100 text-red-500 rounded-full flex items-center justify-center mx-auto mb-4 text-xl">
+                                    <i className="fas fa-trash-alt"></i>
+                                </div>
+                                <h3 className="font-bold text-xl text-slate-800 mb-2">Produkt löschen?</h3>
+                                <p className="text-slate-500 text-sm mb-6">
+                                    Möchten Sie <strong>"{itemToDelete.name}"</strong> wirklich löschen? <br/>
+                                    Diese Aktion kann nicht rückgängig gemacht werden.
+                                </p>
+                                <div className="flex gap-3">
+                                    <button onClick={() => setItemToDelete(null)} className="flex-1 bg-slate-100 text-slate-700 p-3 rounded-xl font-bold hover:bg-slate-200 transition">Abbrechen</button>
+                                    <button onClick={deleteItem} className="flex-1 bg-red-500 text-white p-3 rounded-xl font-bold shadow-lg shadow-red-200 hover:bg-red-600 transition">Löschen</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
